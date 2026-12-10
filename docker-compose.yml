@@ -1,0 +1,118 @@
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000/api/v1}
+    ports:
+      - "5173:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  temporal:
+    image: temporalio/temporal:latest
+    command: server start-dev --ip 0.0.0.0 --ui-port 8080
+    ports:
+      - "7233:7233"
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        INSTALL_AZURE_EXTRAS: ${INSTALL_AZURE_EXTRAS:-false}
+        INSTALL_ODBC_DRIVER: ${INSTALL_ODBC_DRIVER:-false}
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
+      AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:-local-development-only-change-before-deploy}
+      AUTH_TOKEN_TTL_MINUTES: ${AUTH_TOKEN_TTL_MINUTES:-30}
+      OTEL_ENABLED: ${OTEL_ENABLED:-false}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.0}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:-}
+      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////data/renewflow.db}
+      TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS:-temporal:7233}
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-renewflow}
+      TEMPORAL_API_KEY: ${TEMPORAL_API_KEY:-}
+    volumes:
+      - renewflow-data:/data
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      temporal:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        INSTALL_AZURE_EXTRAS: ${INSTALL_AZURE_EXTRAS:-false}
+        INSTALL_ODBC_DRIVER: ${INSTALL_ODBC_DRIVER:-false}
+    command: python -m app.temporal.worker
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////data/renewflow.db}
+      TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS:-temporal:7233}
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-renewflow}
+      TEMPORAL_API_KEY: ${TEMPORAL_API_KEY:-}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:-}
+      NOTIFICATION_PROVIDER: ${NOTIFICATION_PROVIDER:-mock}
+      MOCK_PAYMENT_SCENARIO: ${MOCK_PAYMENT_SCENARIO:-success}
+      ACS_CONNECTION_STRING: ${ACS_CONNECTION_STRING:-}
+      ACS_EMAIL_SENDER: ${ACS_EMAIL_SENDER:-}
+      ACS_SMS_FROM: ${ACS_SMS_FROM:-}
+      RENEWAL_PORTAL_URL: ${RENEWAL_PORTAL_URL:-http://localhost:5173/renewal}
+    volumes:
+      - renewflow-data:/data
+    depends_on:
+      temporal:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        INSTALL_AZURE_EXTRAS: ${INSTALL_AZURE_EXTRAS:-false}
+        INSTALL_ODBC_DRIVER: ${INSTALL_ODBC_DRIVER:-false}
+    command: python -m app.scheduler
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////data/renewflow.db}
+      TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS:-temporal:7233}
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-renewflow}
+      TEMPORAL_API_KEY: ${TEMPORAL_API_KEY:-}
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ${APPLICATIONINSIGHTS_CONNECTION_STRING:-}
+    volumes:
+      - renewflow-data:/data
+    depends_on:
+      temporal:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+      worker:
+        condition: service_started
+
+volumes:
+  renewflow-data:
